@@ -1,0 +1,115 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for authenticated access, ownership, and role checks
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isStaff() {
+      return isAuthenticated() && (
+        request.auth.token.role in ['sys_admin', 'muni_admin', 'dept_supervisor', 'field_officer'] ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['sys_admin', 'muni_admin', 'dept_supervisor', 'field_officer']
+        )
+      );
+    }
+
+    function isOwner(citizenUid) {
+      return isAuthenticated() && request.auth.uid == citizenUid;
+    }
+
+    // Complaints Collection
+    match /complaints/{complaintId} {
+      // 1. Read: Citizen reads own complaint, OR authorized municipal staff
+      allow read: if isAuthenticated() && (
+        resource == null || 
+        resource.data.citizenUid == request.auth.uid ||
+        isStaff()
+      );
+
+      // 2. Create: Enforces least-privilege creation rules:
+      //    - Must be authenticated
+      //    - citizenUid must match authenticated UID
+      //    - status must start as 'submitted'
+      //    - title length between 5 and 80 characters
+      //    - description length between 15 and 1000 characters
+      //    - category must be one of the 7 supported civic domains
+      //    - locationSource must be 'gps', 'manual', or 'none'
+      allow create: if isAuthenticated()
+        && request.resource.data.citizenUid == request.auth.uid
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 5
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.description is string
+        && request.resource.data.description.size() >= 15
+        && request.resource.data.description.size() <= 1000
+        && request.resource.data.category in [
+          'road_pothole',
+          'garbage',
+          'water_supply',
+          'drainage',
+          'street_light',
+          'traffic',
+          'other'
+        ]
+        && request.resource.data.locationSource in ['gps', 'manual', 'none']
+        && (
+          !('latitude' in request.resource.data) || 
+          (request.resource.data.latitude is number && request.resource.data.latitude >= -90.0 && request.resource.data.latitude <= 90.0)
+        )
+        && (
+          !('longitude' in request.resource.data) || 
+          (request.resource.data.longitude is number && request.resource.data.longitude >= -180.0 && request.resource.data.longitude <= 180.0)
+        )
+        && (
+          !('imagePath' in request.resource.data) ||
+          (request.resource.data.imagePath is string && request.resource.data.imagePath.matches('^complaint_images/' + request.auth.uid + '/.*'))
+        )
+        && (
+          !('statusHistory' in request.resource.data) ||
+          request.resource.data.statusHistory is list
+        );
+
+      // 3. Update: Authorized municipal staff can transition status, assign officers, and commit statusHistory
+      allow update: if isStaff()
+        && (!('citizenUid' in request.resource.data) || request.resource.data.citizenUid == resource.data.citizenUid)
+        && request.resource.data.status in [
+          'submitted',
+          'under_review',
+          'assigned',
+          'in_progress',
+          'resolved',
+          'rejected',
+          'closed'
+        ];
+
+      // 4. Delete: Prevent deletion of canonical complaint records
+      allow delete: if false;
+    }
+
+    // Citizen and Staff Profiles
+    match /users/{userId} {
+      // 1. Read: Owner can read their own profile, or staff can read for routing/contact
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isStaff());
+
+      // 2. Create / Update:
+      //    - Must be authenticated as the owner
+      //    - Ordinary users cannot grant themselves staff roles
+      allow create, update: if isAuthenticated()
+        && request.auth.uid == userId
+        && (!('role' in request.resource.data) || request.resource.data.role == (resource == null ? 'citizen' : resource.data.role))
+        && (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false);
+
+      allow delete: if false;
+
+      match /fcm_tokens/{tokenId} {
+        allow read, write: if isAuthenticated() && request.auth.uid == userId;
+      }
+    }
+  }
+}

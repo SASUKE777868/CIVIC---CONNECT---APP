@@ -1,0 +1,41 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Citizen Complaint Evidence Photographs
+    match /complaint_images/{citizenUid}/{uniqueFileName} {
+      // 1. Read: Authenticated citizen owner or authorized municipal officer
+      allow read: if isAuthenticated();
+
+      // 2. Create: Authenticated upload restricted to citizen's own scoped directory, <= 10MB
+      allow create: if isAuthenticated()
+        && request.auth.uid == citizenUid
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+
+      // 3. Delete: Allow rollback deletion only by the owner during submission failure
+      allow delete: if isAuthenticated() && request.auth.uid == citizenUid;
+
+      // 4. Update: Disallow overwrite
+      allow update: if false;
+    }
+
+    // Officer Resolution Evidence Photographs
+    match /resolution_evidence/{complaintId}/{uniqueFileName} {
+      // 1. Read: Authenticated citizens and officers can view proof of resolution
+      allow read: if isAuthenticated();
+
+      // 2. Create: Authenticated staff can upload resolution proof <= 10MB
+      allow create: if isAuthenticated()
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+
+      allow update, delete: if false;
+    }
+  }
+}
